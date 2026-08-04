@@ -1,0 +1,749 @@
+# Bash Exercises — 15 Hands-On Problems
+
+## Table of Contents
+1. EOD Log Gzip & Archive
+2. Count FIX Rejects by Session
+3. Single-Instance Cron Wrapper with Flock
+4. Heartbeat Health-Check with Exit Codes
+5. Extract Fills for ClOrdID Across Rotated Logs
+6. Disk-Usage Guard with Alerting
+7. Getopts CLI with Session and Date
+8. Trap-Based Temp Cleanup
+9. Retry-with-Backoff for Flaky Endpoint
+10. Robust `while read` Over Config File
+11. Safe Deletion of Logs Older Than 30 Days
+12. Parse SOH FIX and Count MsgTypes
+13. Start/Stop/Status Wrapper with Exit Codes
+14. Tail-and-Alert on REJECT Patterns
+15. Sum Traded Qty per Symbol from Pipe-Delimited Fills
+
+---
+
+## Sample Environment
+
+**Log structure:**
+- `/var/log/oms/` — active logs, named `FIX01_YYYYMMDD.log`, `FIX02_YYYYMMDD.log`, etc.
+- `/var/log/oms/archive/` — rotated logs, gzipped (`.gz`)
+
+**FIX logs:**
+- SOH-delimited (character `\001`)
+- Example message: `8=FIX.4.2\00135=8\00149=SENDER\00156=TARGET\00111=ORD123\00114=100\00131=50.25\001...`
+- Key tags: `35` (MsgType), `49` (SenderCompID), `11` (ClOrdID), `14` (CumQty), `31` (LastPx), `0` (heartbeat)
+
+**Sessions config:**
+- `/etc/oms/sessions.conf` — pipe-delimited: `SESSION|EXCHANGE|ENDPOINT`
+  ```
+  FIX01|EXCHANGE_A|host1:5001
+  FIX02|EXCHANGE_B|host2:5002
+  ```
+
+---
+
+### Q1. EOD Log Gzip & Archive
+**Interviewer signal:** Can you write a safe, idempotent EOD automation script?
+
+**Problem:** Write a script that gzips yesterday's FIX logs (`FIX*_YYYYMMDD.log`) from `/var/log/oms/` and moves them to `/var/log/oms/archive/`. Alert if no logs are found. Must be cron-safe and exit with nonzero on failure.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+LOG_DIR=/var/log/oms
+ARCHIVE_DIR=/var/log/oms/archive
+DATE=$(date -d yesterday +%Y%m%d)  # GNU date
+
+mkdir -p "$ARCHIVE_DIR"
+
+shopt -s nullglob
+declare -a logs=("$LOG_DIR"/FIX*_${DATE}.log)
+
+if [[ ${#logs[@]} -eq 0 ]]; then
+  echo "ERROR: No logs found for $DATE" >&2
+  mail -s "EOD Archive Alert" support@firm.com <<< "No logs for $DATE"
+  exit 1
+fi
+
+for log in "${logs[@]}"; do
+  echo "Archiving $log"
+  gzip -9 "$log"
+  mv "${log}.gz" "$ARCHIVE_DIR/"
+done
+
+echo "Archived ${#logs[@]} logs for $DATE"
+exit 0
+```
+
+**Why it works:** `set -euo pipefail` catches errors. `${logs[@]}` handles multiple files safely. `nullglob` prevents literal pattern if no match. `${#logs[@]} -eq 0` detects no logs and alerts. `gzip` creates `.gz` and removes original atomically. Exits nonzero on failure for cron monitoring.
+
+---
+
+### Q2. Count FIX Rejects by Session
+**Interviewer signal:** Can you parse FIX logs and aggregate data?
+
+**Problem:** Write a script that counts rejects (tag `35=3`) grouped by SenderCompID (tag `49`) across all logs in `/var/log/oms/`, sorted by count descending.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+grep -h "35=3" /var/log/oms/*.log 2>/dev/null | awk -F'\001' '
+  {
+    sender=""
+    for(i=1; i<=NF; i++) {
+      if($i ~ /^49=/) {
+        sender=$i
+        sub(/^49=/, "", sender)
+        break
+      }
+    }
+    if(sender != "") count[sender]++
+  }
+  END {
+    print "SenderCompID | Rejects"
+    print "-------------|--------"
+    for(s in count) {
+      printf "%-12s | %d\n", s, count[s]
+    }
+  }
+' | sort -t'|' -k2 -rn
+```
+
+**Why it works:** `grep -h` omits filenames. `awk -F'\001'` splits on SOH. Extracts tag 49, counts occurrences in array, prints formatted table. `sort -t'|' -k2 -rn` sorts by second column (count) numerically descending. `2>/dev/null` suppresses "no match" errors.
+
+---
+
+### Q3. Single-Instance Cron Wrapper with Flock
+**Interviewer signal:** Do you enforce single-instance execution?
+
+**Problem:** Write a wrapper script that uses `flock` to ensure only one instance runs at a time. Exit silently if another instance is running. Runs `/opt/oms/bin/long_job.sh`.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+LOCKFILE=/var/lock/long_job.lock
+
+exec 200>"$LOCKFILE"
+if ! flock -n 200; then
+  # Another instance running — exit silently
+  exit 0
+fi
+
+echo "Running long job at $(date)"
+/opt/oms/bin/long_job.sh
+
+echo "Job complete at $(date)"
+exit 0
+```
+
+**Why it works:** `exec 200>` opens FD 200 on lockfile. `flock -n 200` acquires non-blocking exclusive lock; fails if another instance holds it. `exit 0` on lock failure prevents cron alert spam. Lock released automatically when script exits (FD closes). Safe for concurrent cron runs.
+
+---
+
+### Q4. Heartbeat Health-Check with Exit Codes
+**Interviewer signal:** Can you write a monitorable script with meaningful exit codes?
+
+**Problem:** Write a script that checks if the last heartbeat (tag `35=0`) in `/var/log/oms/$SESSION.log` is older than 5 minutes. Exit with code 0 if OK, 3 if stale, 2 if no heartbeats found, 1 on other errors.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+SESSION=${1:?Usage: $0 <session_id>}
+LOG_FILE=/var/log/oms/${SESSION}.log
+MAX_AGE_SEC=300
+
+readonly E_OK=0
+readonly E_ERROR=1
+readonly E_NO_HB=2
+readonly E_STALE=3
+
+if [[ ! -f "$LOG_FILE" ]]; then
+  echo "ERROR: Log file not found: $LOG_FILE" >&2
+  exit $E_ERROR
+fi
+
+LAST_HB=$(grep "35=0" "$LOG_FILE" | tail -1 | awk '{print $1}')
+
+if [[ -z "$LAST_HB" ]]; then
+  echo "ERROR: No heartbeats found" >&2
+  exit $E_NO_HB
+fi
+
+NOW=$(date +%s)
+AGE=$((NOW - LAST_HB))
+
+if [[ $AGE -gt $MAX_AGE_SEC ]]; then
+  echo "STALE: Last heartbeat ${AGE}s ago (max ${MAX_AGE_SEC}s)" >&2
+  exit $E_STALE
+fi
+
+echo "OK: Last heartbeat ${AGE}s ago"
+exit $E_OK
+```
+
+**Why it works:** Named exit codes (`readonly E_*`) improve readability. Checks file existence, extracts last heartbeat timestamp (assumes epoch), calculates age. Returns specific exit codes: 0=OK, 3=stale, 2=no heartbeats, 1=error. Caller can act on specific codes (e.g., page on 3).
+
+---
+
+### Q5. Extract Fills for ClOrdID Across Rotated Logs
+**Interviewer signal:** Can you process compressed logs and extract FIX data?
+
+**Problem:** Write a script that takes a ClOrdID as argument and extracts all fill executions (tag `35=8`) for that order across both `.log` and `.gz` files in `/var/log/oms/` and `/var/log/oms/archive/`. Print tag 11 (ClOrdID), 14 (CumQty), and 31 (LastPx).
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  echo "Usage: $0 <ClOrdID>" >&2
+  exit 2
+fi
+
+CLORDID=$1
+LOG_DIR=/var/log/oms
+ARCHIVE_DIR=/var/log/oms/archive
+
+echo "Searching for fills with ClOrdID=$CLORDID"
+echo "ClOrdID | CumQty | LastPx"
+echo "--------|--------|-------"
+
+zgrep -h "35=8.*11=$CLORDID" "$LOG_DIR"/*.log "$ARCHIVE_DIR"/*.gz 2>/dev/null \
+  | awk -F'\001' '
+      {
+        clordid=""; cumqty=""; lastpx=""
+        for(i=1; i<=NF; i++) {
+          if($i ~ /^11=/) { clordid=$i; sub(/^11=/, "", clordid) }
+          if($i ~ /^14=/) { cumqty=$i; sub(/^14=/, "", cumqty) }
+          if($i ~ /^31=/) { lastpx=$i; sub(/^31=/, "", lastpx) }
+        }
+        if(clordid != "" && cumqty != "" && lastpx != "") {
+          printf "%-7s | %-6s | %s\n", clordid, cumqty, lastpx
+        }
+      }
+    '
+```
+
+**Why it works:** `zgrep` reads both `.log` and `.gz` transparently. `-h` omits filenames. Regex `35=8.*11=$CLORDID` finds fills for the order. `awk -F'\001'` parses SOH-delimited FIX, extracts tags 11/14/31, prints formatted. `2>/dev/null` suppresses "no match" errors. Works across rotated archives.
+
+---
+
+### Q6. Disk-Usage Guard with Alerting
+**Interviewer signal:** Can you write proactive monitoring?
+
+**Problem:** Write a script that checks disk usage on `/var/log` and alerts if usage exceeds 85%. Exit with code 0 if OK, 1 if threshold exceeded.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+MOUNT_POINT=/var/log
+THRESHOLD=85
+
+USAGE=$(df -h "$MOUNT_POINT" | awk 'NR==2 {print $(NF-1)}' | sed 's/%//')
+
+if [[ $USAGE -gt $THRESHOLD ]]; then
+  echo "ALERT: Disk usage at ${USAGE}% (threshold ${THRESHOLD}%)" >&2
+  mail -s "Disk Alert: $MOUNT_POINT at ${USAGE}%" support@firm.com <<EOF
+Disk usage on $MOUNT_POINT has exceeded ${THRESHOLD}%.
+Current usage: ${USAGE}%
+
+Please investigate and clean up old logs.
+EOF
+  exit 1
+fi
+
+echo "OK: Disk usage at ${USAGE}%"
+exit 0
+```
+
+**Why it works:** `df -h` shows human-readable usage. `awk 'NR==2'` extracts second line (filesystem row). `$(NF-1)` gets second-to-last column (usage percentage). `sed 's/%//'` strips `%` sign. Compares numerically with threshold, sends email if exceeded. Exits nonzero for cron alerting.
+
+---
+
+### Q7. Getopts CLI with Session and Date
+**Interviewer signal:** Can you write user-friendly option parsing?
+
+**Problem:** Write a script that accepts `-s SESSION` (required), `-d DATE` (required), and optional `-l LOGDIR` (default `/var/log/oms`). Show usage on `-h` or missing required options.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<EOF
+Usage: $0 -s SESSION -d DATE [-l LOGDIR] [-h]
+  -s SESSION   FIX session ID (required)
+  -d DATE      Date in YYYYMMDD format (required)
+  -l LOGDIR    Log directory (default: /var/log/oms)
+  -h           Show this help
+EOF
+  exit 2
+}
+
+SESSION=""
+DATE=""
+LOGDIR="/var/log/oms"
+
+while getopts "s:d:l:h" opt; do
+  case $opt in
+    s) SESSION=$OPTARG ;;
+    d) DATE=$OPTARG ;;
+    l) LOGDIR=$OPTARG ;;
+    h) usage ;;
+    \?) usage ;;
+  esac
+done
+
+if [[ -z "$SESSION" || -z "$DATE" ]]; then
+  echo "ERROR: -s and -d are required" >&2
+  usage
+fi
+
+# Validate date format
+if [[ ! "$DATE" =~ ^[0-9]{8}$ ]]; then
+  echo "ERROR: DATE must be YYYYMMDD (8 digits)" >&2
+  exit 2
+fi
+
+echo "Session: $SESSION"
+echo "Date: $DATE"
+echo "LogDir: $LOGDIR"
+
+# ... rest of script logic ...
+```
+
+**Why it works:** `getopts "s:d:l:h"` defines options (`:`  after letter means argument required). `case` dispatches to handlers. Validates required options after parsing. Validates date format with regex. `usage` function shows help. Exit code 2 for usage errors (convention).
+
+---
+
+### Q8. Trap-Based Temp Cleanup
+**Interviewer signal:** Do you ensure cleanup on exit/error?
+
+**Problem:** Write a script that creates a temp file, writes data to it, processes it, and ensures the temp file is deleted even if the script errors or is interrupted.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+TMPFILE=$(mktemp /tmp/fix_report.XXXXXX) || {
+  echo "ERROR: mktemp failed" >&2
+  exit 1
+}
+
+cleanup() {
+  echo "Cleaning up temp file: $TMPFILE" >&2
+  rm -f "$TMPFILE"
+}
+
+trap 'cleanup' EXIT
+
+echo "Extracting fills to temp file..."
+grep "35=8" /var/log/oms/*.log > "$TMPFILE"
+
+echo "Processing fills..."
+awk -F'\001' '{
+  for(i=1;i<=NF;i++) {
+    if($i~/^14=/) {
+      cumqty=$i; sub(/^14=/,"",cumqty)
+      sum+=cumqty
+    }
+  }
+} END {print "Total CumQty:", sum}' "$TMPFILE"
+
+echo "Done"
+# cleanup() runs automatically on exit
+```
+
+**Why it works:** `mktemp` creates unique temp file. `trap 'cleanup' EXIT` registers cleanup function to run on exit (normal, error, or interrupt). `set -e` exits on error, but trap still fires. Temp file always cleaned up, no leaks. Safe for production.
+
+---
+
+### Q9. Retry-with-Backoff for Flaky Endpoint
+**Interviewer signal:** Do you understand resilience patterns?
+
+**Problem:** Write a function `retry_with_backoff` that takes max attempts and a command, retries the command up to max attempts with exponential backoff (1s, 2s, 4s, ...), and returns 0 on success or 1 on failure. Test it with a flaky `curl` call.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+retry_with_backoff() {
+  local max_attempts=$1
+  shift
+  local attempt=1
+  local delay=1
+  
+  while [[ $attempt -le $max_attempts ]]; do
+    echo "Attempt $attempt/$max_attempts: $*" >&2
+    
+    if "$@"; then
+      echo "Success on attempt $attempt" >&2
+      return 0
+    fi
+    
+    if [[ $attempt -lt $max_attempts ]]; then
+      echo "Failed, retrying in ${delay}s..." >&2
+      sleep $delay
+      delay=$((delay * 2))  # exponential backoff
+    fi
+    
+    attempt=$((attempt + 1))
+  done
+  
+  echo "ERROR: All $max_attempts attempts failed" >&2
+  return 1
+}
+
+# Test with flaky endpoint
+if retry_with_backoff 5 curl -f -s https://api.exchange.com/status; then
+  echo "Endpoint is up"
+else
+  echo "Endpoint is down after retries" >&2
+  exit 1
+fi
+```
+
+**Why it works:** Function takes max attempts and command as varargs. Loops up to max attempts, runs command with `"$@"`. Returns 0 on first success. Doubles delay after each failure (1→2→4→8→16s). Returns 1 if all attempts fail. Reusable for any flaky operation (network calls, file locks, etc.).
+
+---
+
+### Q10. Robust `while read` Over Config File
+**Interviewer signal:** Can you parse files line-by-line correctly?
+
+**Problem:** Read `/etc/oms/sessions.conf` (pipe-delimited: `SESSION|EXCHANGE|ENDPOINT`), skip comment lines starting with `#`, validate each field is non-empty, and print parsed values.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG=/etc/oms/sessions.conf
+
+if [[ ! -f "$CONFIG" ]]; then
+  echo "ERROR: Config file not found: $CONFIG" >&2
+  exit 1
+fi
+
+while IFS='|' read -r session exchange endpoint; do
+  # Skip comments
+  [[ "$session" =~ ^[[:space:]]*# ]] && continue
+  
+  # Skip empty lines
+  [[ -z "$session" && -z "$exchange" && -z "$endpoint" ]] && continue
+  
+  # Validate fields
+  if [[ -z "$session" || -z "$exchange" || -z "$endpoint" ]]; then
+    echo "WARNING: Invalid config line: $session|$exchange|$endpoint" >&2
+    continue
+  fi
+  
+  echo "Session: $session, Exchange: $exchange, Endpoint: $endpoint"
+  # ... process ...
+done < "$CONFIG"
+```
+
+**Why it works:** `IFS='|' read -r` splits on pipe delimiter. `-r` disables backslash escaping. Checks for comments (`^[[:space:]]*#`) and empty lines. Validates all fields non-empty before processing. Logs warnings for invalid lines but continues. Robust against malformed config.
+
+---
+
+### Q11. Safe Deletion of Logs Older Than 30 Days
+**Interviewer signal:** Can you write safe cleanup with guards?
+
+**Problem:** Write a script that deletes `.log` and `.gz` files older than 30 days from `/var/log/oms/archive/`. Must validate the directory, show a dry-run, and prompt for confirmation if interactive.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+LOG_DIR=${LOG_DIR:-/var/log/oms/archive}
+DAYS=${DAYS:-30}
+
+# Validate LOG_DIR is set and exists
+if [[ -z "$LOG_DIR" ]]; then
+  echo "ERROR: LOG_DIR not set" >&2
+  exit 1
+fi
+
+if [[ ! -d "$LOG_DIR" ]]; then
+  echo "ERROR: LOG_DIR does not exist: $LOG_DIR" >&2
+  exit 1
+fi
+
+# Validate LOG_DIR is absolute and looks like a log directory
+if [[ "$LOG_DIR" != /* ]]; then
+  echo "ERROR: LOG_DIR must be an absolute path" >&2
+  exit 1
+fi
+
+if [[ ! "$LOG_DIR" =~ /(log|archive)/ ]]; then
+  echo "ERROR: LOG_DIR does not look like a log directory: $LOG_DIR" >&2
+  exit 1
+fi
+
+echo "Deleting files older than $DAYS days in $LOG_DIR"
+echo "Dry-run (files that would be deleted):"
+
+find "$LOG_DIR" -type f \( -name "*.log" -o -name "*.gz" \) -mtime +$DAYS -print
+
+# Prompt for confirmation if interactive
+if [[ -t 0 ]]; then
+  read -r -p "Proceed with deletion? (yes/no): " confirm
+  if [[ "$confirm" != "yes" ]]; then
+    echo "Aborted"
+    exit 0
+  fi
+fi
+
+# Delete
+find "$LOG_DIR" -type f \( -name "*.log" -o -name "*.gz" \) -mtime +$DAYS -delete
+echo "Cleanup complete"
+```
+
+**Why it works:** Validates `$LOG_DIR` is set, exists, absolute, and matches log pattern. Dry-run with `find -print` shows what will be deleted. Interactive prompt (`-t 0` checks if stdin is terminal) prevents accidents. `find -mtime +30` finds files older than 30 days. `-delete` removes them atomically. Safe for cron (no prompt) and interactive use.
+
+---
+
+### Q12. Parse SOH FIX and Count MsgTypes
+**Interviewer signal:** Can you parse FIX protocol logs?
+
+**Problem:** Write a script that takes a FIX log file path as argument, parses SOH-delimited messages, extracts tag 35 (MsgType), counts occurrences, and prints a sorted summary.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  echo "Usage: $0 <log_file>" >&2
+  exit 2
+fi
+
+LOG_FILE=$1
+
+if [[ ! -f "$LOG_FILE" ]]; then
+  echo "ERROR: Log file not found: $LOG_FILE" >&2
+  exit 1
+fi
+
+echo "Counting FIX message types in $LOG_FILE"
+echo "MsgType | Count | Description"
+echo "--------|-------|-------------"
+
+awk -F'\001' '
+  {
+    msgtype=""
+    for(i=1; i<=NF; i++) {
+      if($i ~ /^35=/) {
+        msgtype=$i
+        sub(/^35=/, "", msgtype)
+        count[msgtype]++
+        break
+      }
+    }
+  }
+  END {
+    # Map common message types to descriptions
+    desc["0"]="Heartbeat"
+    desc["1"]="TestRequest"
+    desc["3"]="Reject"
+    desc["8"]="ExecutionReport"
+    desc["9"]="OrderCancelReject"
+    desc["A"]="Logon"
+    desc["D"]="NewOrderSingle"
+    desc["F"]="OrderCancelRequest"
+    desc["G"]="OrderCancelReplaceRequest"
+    
+    for(mt in count) {
+      d = (mt in desc) ? desc[mt] : "Unknown"
+      printf "%-7s | %5d | %s\n", mt, count[mt], d
+    }
+  }
+' "$LOG_FILE" | sort -t'|' -k2 -rn
+```
+
+**Why it works:** `awk -F'\001'` splits on SOH. Loops through fields, finds tag 35, extracts value, increments count in associative array. Maps common MsgTypes to descriptions in END block. Prints formatted table. `sort -t'|' -k2 -rn` sorts by count column descending. Handles all FIX message types.
+
+---
+
+### Q13. Start/Stop/Status Wrapper with Exit Codes
+**Interviewer signal:** Can you encapsulate service control with proper return codes?
+
+**Problem:** Write a script that manages a service (start/stop/status) using a PID file. `start` checks if already running, starts process, writes PID. `stop` kills process, waits for graceful shutdown, forces if needed. `status` returns 0 if running, 1 if not. Support `restart` command.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+SERVICE=oms-fixengine
+PIDFILE=/var/run/${SERVICE}.pid
+DAEMON=/opt/oms/bin/fixengine
+CONFIG=/etc/oms/fix01.conf
+
+start() {
+  if [[ -f "$PIDFILE" ]] && kill -0 $(cat "$PIDFILE") 2>/dev/null; then
+    echo "$SERVICE already running (PID $(cat "$PIDFILE"))"
+    return 1
+  fi
+  
+  echo "Starting $SERVICE..."
+  $DAEMON -c "$CONFIG" &
+  echo $! > "$PIDFILE"
+  sleep 2
+  
+  if kill -0 $(cat "$PIDFILE") 2>/dev/null; then
+    echo "Started (PID $(cat "$PIDFILE"))"
+    return 0
+  else
+    echo "Failed to start" >&2
+    rm -f "$PIDFILE"
+    return 1
+  fi
+}
+
+stop() {
+  if [[ ! -f "$PIDFILE" ]]; then
+    echo "$SERVICE not running"
+    return 1
+  fi
+  
+  PID=$(cat "$PIDFILE")
+  echo "Stopping $SERVICE (PID $PID)..."
+  
+  kill "$PID" 2>/dev/null || {
+    echo "Process not found" >&2
+    rm -f "$PIDFILE"
+    return 1
+  }
+  
+  # Wait for graceful shutdown (max 10s)
+  for i in {1..10}; do
+    if ! kill -0 "$PID" 2>/dev/null; then
+      rm -f "$PIDFILE"
+      echo "Stopped"
+      return 0
+    fi
+    sleep 1
+  done
+  
+  # Force kill
+  echo "Forcefully killing..." >&2
+  kill -9 "$PID" 2>/dev/null
+  rm -f "$PIDFILE"
+  echo "Killed"
+  return 0
+}
+
+status() {
+  if [[ -f "$PIDFILE" ]] && kill -0 $(cat "$PIDFILE") 2>/dev/null; then
+    PID=$(cat "$PIDFILE")
+    echo "$SERVICE running (PID $PID)"
+    return 0
+  else
+    echo "$SERVICE not running"
+    return 1
+  fi
+}
+
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; sleep 2; start ;;
+  status) status ;;
+  *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac
+```
+
+**Why it works:** `start` checks PID file and `kill -0` (test if process exists). Starts daemon in background, writes `$!` (last background PID) to PID file. Verifies process started. `stop` sends SIGTERM, waits 10s for graceful shutdown, SIGKILL if needed. `status` checks PID file and process existence, returns 0/1 for scripting. `restart` chains stop/start. Returns meaningful exit codes for monitoring.
+
+---
+
+### Q14. Tail-and-Alert on REJECT Patterns
+**Interviewer signal:** Can you write real-time log monitoring?
+
+**Problem:** Write a script that tails `/var/log/oms/FIX01.log` and sends an email alert whenever a line contains "REJECT" or "35=3". Must follow the log even after rotation.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+LOG_FILE=/var/log/oms/FIX01.log
+ALERT_EMAIL=support@firm.com
+PATTERN="REJECT|35=3"
+
+if [[ ! -f "$LOG_FILE" ]]; then
+  echo "ERROR: Log file not found: $LOG_FILE" >&2
+  exit 1
+fi
+
+echo "Monitoring $LOG_FILE for pattern: $PATTERN"
+
+tail -F "$LOG_FILE" | while IFS= read -r line; do
+  if echo "$line" | grep -qE "$PATTERN"; then
+    echo "$(date): ALERT: $line" >&2
+    
+    # Send email alert
+    mail -s "Reject Alert: FIX01" "$ALERT_EMAIL" <<EOF
+Timestamp: $(date)
+Pattern: $PATTERN
+
+Log line:
+$line
+EOF
+  fi
+done
+```
+
+**Why it works:** `tail -F` follows file even after rotation (reopens if renamed). `while IFS= read -r line` reads each line. `grep -qE` matches extended regex pattern. Sends email with context on match. Runs indefinitely (deploy as systemd service or in `screen`/`tmux`). Real-time alerting.
+
+---
+
+### Q15. Sum Traded Qty per Symbol from Pipe-Delimited Fills
+**Interviewer signal:** Can you aggregate data with awk?
+
+**Problem:** Given a pipe-delimited fills file (`/tmp/fills.txt` with format `SESSION|SYMBOL|QTY|PRICE`), sum the total quantity traded per symbol and print a sorted report.
+
+**Answer:**
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+FILLS_FILE=/tmp/fills.txt
+
+if [[ ! -f "$FILLS_FILE" ]]; then
+  echo "ERROR: Fills file not found: $FILLS_FILE" >&2
+  exit 1
+fi
+
+echo "Symbol | Total Qty"
+echo "-------|----------"
+
+awk -F'|' '
+  {
+    symbol=$2
+    qty=$3
+    total[symbol] += qty
+  }
+  END {
+    for(sym in total) {
+      printf "%-6s | %d\n", sym, total[sym]
+    }
+  }
+' "$FILLS_FILE" | sort -t'|' -k2 -rn
+```
+
+**Why it works:** `awk -F'|'` splits on pipe. Extracts symbol (column 2) and qty (column 3). Accumulates qty per symbol in associative array `total[symbol]`. END block prints all symbols with totals. `sort -t'|' -k2 -rn` sorts by qty column descending. Clean aggregation for trading reports.
+
+---

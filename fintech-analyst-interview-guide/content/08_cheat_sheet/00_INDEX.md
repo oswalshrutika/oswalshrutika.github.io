@@ -27,8 +27,8 @@
 | **5** | `02_oms_market/01_comprehensive.md` sections 1–5 (buy vs sell, order types, venues) | `08/03_cheatsheet_us_market_structure.md` |
 | **6** | `02_oms_market/01_comprehensive.md` sections 6–10 (options, FX, T+1, Reg NMS) | `02_oms_market/06_mock_interview.md` |
 | **7** | `04_sql/01_comprehensive.md` + hands-on `07_exercises.md` | `08/04_cheatsheet_sql.md` |
-| **8** | `05_linux/01_comprehensive.md` + `07_exercises.md` | `08/05_cheatsheet_linux.md` |
-| **9** | `06_networking/01_comprehensive.md` | `08/06_cheatsheet_networking.md` |
+| **8** | `05_linux/01_comprehensive.md` + `07_exercises.md` | `09_python/03_quick_hit.md` + `10_bash/03_quick_hit.md` |
+| **9** | `06_networking/01_comprehensive.md` | `09_python/07_exercises.md` + `10_bash/07_exercises.md` (type them out) |
 | **10** | `07_situational/01_comprehensive.md` (all 5 STAR stories) | `08/07_cheatsheet_star_openers.md` — rehearse each story out loud |
 | **11** | Mock loop: `03_fix/06_mock` + `02_oms/06_mock` back-to-back | `08/08_flashcards.md` (first 30) |
 | **12** | Mock loop: `01_internal/06_mock` + `07_situational` rehearsal | `08/08_flashcards.md` (last 30) |
@@ -38,7 +38,7 @@
 ### Plan B — 3 days (focused)
 
 - **Day 1:** `01_internal_codebase/02_focused.md` + `03_fix_protocol/02_focused.md` + cheat sheets 01, 02
-- **Day 2:** `02_oms_market/02_focused.md` + `04_sql/02_focused.md` + `05_linux/02_focused.md` + cheat sheets 03, 04, 05
+- **Day 2:** `02_oms_market/02_focused.md` + `04_sql/02_focused.md` + `05_linux/02_focused.md` + `09_python/03_quick_hit.md` + `10_bash/03_quick_hit.md` + cheat sheets 03, 04, 05
 - **Day 3:** `06_networking/02_focused.md` + `07_situational/01_comprehensive.md` (memorize 3 STAR stories) + cheat sheets 06, 07 + flashcards
 
 ### Plan C — 1 day (crash)
@@ -160,6 +160,34 @@
 | `08_flashcards.md` | 60 flashcards across all topics. |
 | `09_last_hour_checklist.md` | Final-hour prep list. |
 
+### `09_python/` — Python scripting for support
+
+> Numbered after `08` for stable paths/links; sits alongside `04_sql` / `05_linux` as a hands-on tooling chapter.
+
+| File | One-liner |
+|---|---|
+| `00_INDEX.md` | Nav + function/idiom-recall priority. |
+| `01_comprehensive.md` | Language core, data handling (csv/json/pandas), streaming huge FIX logs, datetimes/timezones, subprocess, robustness, testing, trading scenarios. |
+| `02_focused.md` | Top ~30 ranked. |
+| `03_quick_hit.md` | 25 highest-signal. |
+| `05_red_flags.md` | e.g. "load the whole 40 GB log into a list", "threads speed up CPU-bound code". |
+| `06_mock_interview.md` | 3 dialogues: parse-a-FIX-log live-code, reconciliation double-count debug, session-quiet pager design. |
+| `07_exercises.md` | 15 hands-on drills (VWAP, reconciliation breaks, seq-gap detection, retry/backoff). |
+
+### `10_bash/` — Bash scripting for support
+
+> Bash **scripting** (robust reusable scripts, cron/systemd wrappers) — distinct from `05_linux` ad-hoc command diagnosis.
+
+| File | One-liner |
+|---|---|
+| `00_INDEX.md` | Nav + idiom-recall priority. |
+| `01_comprehensive.md` | `set -euo pipefail`, quoting/word-splitting, parameter expansion, functions, getopts, trap/flock, cron & systemd, debugging, trading scenarios. |
+| `02_focused.md` | Top ~30 ranked. |
+| `03_quick_hit.md` | 25 highest-signal. |
+| `05_red_flags.md` | e.g. "I don't quote variables", "`set -e` catches every error", "cron uses my login PATH". |
+| `06_mock_interview.md` | 3 dialogues: EOD log-archive cron, `rm -rf` prod post-mortem, single-instance session-restart monitor. |
+| `07_exercises.md` | 15 hands-on drills (flock cron wrapper, health-check exit codes, safe log cleanup, start/stop wrapper). |
+
 ---
 
 ## 3. How to use each file type
@@ -218,6 +246,10 @@ graph LR
 | "Difference between OMS and EMS?" | `02_oms_market/01_comprehensive.md` §1 |
 | "Write a SQL to find missing sequence numbers" | `08/04_cheatsheet_sql.md` + `04_sql/07_exercises.md` |
 | "grep me all rejects from yesterday's FIX log" | `08/05_cheatsheet_linux.md` |
+| "Write a Python script to reconcile OMS fills vs broker drop-copy" | `09_python/07_exercises.md` + `09_python/01_comprehensive.md` |
+| "Parse this FIX log in Python and summarize fills" | `09_python/06_mock_interview.md` §1 |
+| "Write a cron script to archive yesterday's logs safely" | `10_bash/07_exercises.md` + `10_bash/06_mock_interview.md` §1 |
+| "Why `set -euo pipefail`? / why quote variables?" | `10_bash/01_comprehensive.md` + `10_bash/05_red_flags.md` |
 | "TCP session hangs — how do you diagnose?" | `08/06_cheatsheet_networking.md` + `06_networking/01_comprehensive.md` |
 | "Tell me about a time you disagreed with a trader" | `08/07_cheatsheet_star_openers.md` §Story 3 |
 | "What's a cross order?" | `01_internal_codebase/01_comprehensive.md` §cross flow |

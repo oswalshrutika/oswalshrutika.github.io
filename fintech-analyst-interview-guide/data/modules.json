@@ -175,6 +175,50 @@
         {"slug": "flashcards_networking", "label": "Flashcards — Networking", "flashcard_range": [51, 56]},
         {"slug": "flashcards_behavioral", "label": "Flashcards — Behavioral", "flashcard_range": [57, 60]}
       ]
+    },
+    {
+      "slug": "09_python",
+      "label": "Python Scripting",
+      "short_label": "Python",
+      "description": "Python for OMS support — FIX log parsing, reconciliation, pandas, datetimes/timezones, subprocess, robustness, testing.",
+      "files": [
+        {"name": "00_INDEX.md", "label": "Index"},
+        {"name": "01_comprehensive.md", "label": "Comprehensive (50 Q&A)", "kind": "comprehensive"},
+        {"name": "02_focused.md", "label": "Focused (30 Q&A)", "kind": "focused"},
+        {"name": "03_quick_hit.md", "label": "Quick-Hit (25 Q&A)", "kind": "quick_hit"},
+        {"name": "05_red_flags.md", "label": "Red Flags", "kind": "red_flags"},
+        {"name": "06_mock_interview.md", "label": "Mock Interview", "kind": "mock"},
+        {"name": "07_exercises.md", "label": "Exercises (15 drills)", "kind": "exercises"}
+      ],
+      "topics": [
+        {"slug": "language_core", "label": "Language core & idioms", "quick_hit_range": [1, 5]},
+        {"slug": "collections", "label": "Data structures & collections", "quick_hit_range": [6, 11]},
+        {"slug": "files_logs", "label": "Files & FIX log parsing", "quick_hit_range": [12, 16]},
+        {"slug": "datetime", "label": "Datetimes & timezones", "quick_hit_range": [17, 20]},
+        {"slug": "robustness", "label": "Subprocess, robustness & testing", "quick_hit_range": [21, 25]}
+      ]
+    },
+    {
+      "slug": "10_bash",
+      "label": "Bash Scripting",
+      "short_label": "Bash",
+      "description": "Bash scripting for OMS support — set -euo pipefail, quoting, getopts, trap/flock, cron & systemd wrappers, log archival.",
+      "files": [
+        {"name": "00_INDEX.md", "label": "Index"},
+        {"name": "01_comprehensive.md", "label": "Comprehensive (43 Q&A)", "kind": "comprehensive"},
+        {"name": "02_focused.md", "label": "Focused (30 Q&A)", "kind": "focused"},
+        {"name": "03_quick_hit.md", "label": "Quick-Hit (25 Q&A)", "kind": "quick_hit"},
+        {"name": "05_red_flags.md", "label": "Red Flags", "kind": "red_flags"},
+        {"name": "06_mock_interview.md", "label": "Mock Interview", "kind": "mock"},
+        {"name": "07_exercises.md", "label": "Exercises (15 drills)", "kind": "exercises"}
+      ],
+      "topics": [
+        {"slug": "fundamentals", "label": "Script fundamentals & safety", "quick_hit_range": [1, 5]},
+        {"slug": "quoting", "label": "Quoting & parameter expansion", "quick_hit_range": [6, 11]},
+        {"slug": "control_flow", "label": "Control flow, functions & loops", "quick_hit_range": [12, 16]},
+        {"slug": "args_text", "label": "Args, getopts & text processing", "quick_hit_range": [17, 20]},
+        {"slug": "robustness", "label": "Robustness, cron, trap & debugging", "quick_hit_range": [21, 25]}
+      ]
     }
   ]
 }

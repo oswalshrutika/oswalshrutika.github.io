@@ -1,6 +1,6 @@
 # Fintech Analyst Role Prep — Static Site
 
-A static, dependency-free study + quiz site built from the interview-prep markdown kit in the parent directory. **1,171 Q&A entries + 105 red-flag distractors** across 8 modules.
+A static, dependency-free study + quiz site built from the interview-prep markdown kit in the parent directory. **1,404 Q&A entries + 129 red-flag distractors** across 10 modules.
 
 Deploys to GitHub Pages at `https://oswalshrutika.github.io/fintech_analyst_role_prep/`.
 
@@ -33,7 +33,7 @@ Whenever the source `.md` files change:
 # 1. Sync content/ from the source directories
 rsync -av --delete \
   --include='*/' --include='*.md' --exclude='*' \
-  ../0*_*/ ./content/
+  ../[0-9]*_*/ ./content/
 
 # 2. Rebuild questions.json
 python3 scripts/build_questions.py
@@ -64,7 +64,7 @@ The `.nojekyll` file in this directory disables Jekyll processing (needed so fil
 
 ```bash
 # Refresh content, rebuild, commit, push.
-rsync -av --delete --include='*/' --include='*.md' --exclude='*' ../0*_*/ ./content/
+rsync -av --delete --include='*/' --include='*.md' --exclude='*' ../[0-9]*_*/ ./content/
 python3 scripts/build_questions.py
 git add -A
 git commit -m "Refresh content"
